@@ -1,0 +1,390 @@
+version: '3'
+
+vars:
+  KIND_CLUSTER_NAME: agent-platform2
+  KUBE_CONTEXT: kind-{{.KIND_CLUSTER_NAME}}
+  CALICO_VERSION: v3.30.3
+  OPENSHELL_VERSION: 0.1.8
+  AGENT_SANDBOX_VERSION: v1.0.8
+  PLATFORM_NAMESPACE: agent-platform2
+  OPENSHELL_WORKSPACE: agent-platform2
+  TEMPORAL_TASK_QUEUE: agent-platform2
+
+tasks:
+  kind:create:
+    desc: Create a kind Kubernetes cluster
+    cmds:
+      - |
+        set -eu
+        if kind get clusters | grep -Fxq '{{.KIND_CLUSTER_NAME}}'; then
+          if kubectl --context '{{.KUBE_CONTEXT}}' get daemonset calico-node -n kube-system >/dev/null 2>&1 && kubectl --context '{{.KUBE_CONTEXT}}' get nodes >/dev/null 2>&1; then
+            echo "kind cluster '{{.KIND_CLUSTER_NAME}}' already exists and is healthy"
+          else
+            echo "kind cluster '{{.KIND_CLUSTER_NAME}}' does not use Calico or is unusable; recreating it"
+            kind delete cluster --name '{{.KIND_CLUSTER_NAME}}'
+            kind create cluster --name '{{.KIND_CLUSTER_NAME}}' --config kubernetes/kind-calico.yaml
+          fi
+        else
+          kind create cluster --name '{{.KIND_CLUSTER_NAME}}' --config kubernetes/kind-calico.yaml
+        fi
+        kind export kubeconfig --name '{{.KIND_CLUSTER_NAME}}'
+        for attempt in $(seq 1 60); do
+          if kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system get configmap kube-root-ca.crt >/dev/null 2>&1; then
+            break
+          fi
+          if [ "$attempt" -eq 60 ]; then
+            echo "kube-root-ca.crt was not created by the Kubernetes controller" >&2
+            kubectl --context '{{.KUBE_CONTEXT}}' get nodes -o wide >&2 || true
+            kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system get pods >&2 || true
+            exit 1
+          fi
+          sleep 1
+        done
+        kubectl --context '{{.KUBE_CONTEXT}}' apply -f https://raw.githubusercontent.com/projectcalico/calico/{{.CALICO_VERSION}}/manifests/calico.yaml
+        if ! kubectl --context '{{.KUBE_CONTEXT}}' rollout status daemonset/calico-node -n kube-system --timeout=10m; then
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system get pods -l k8s-app=calico-node -o wide || true
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system describe pods -l k8s-app=calico-node || true
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system logs daemonset/calico-node --all-containers --tail=300 || true
+          exit 1
+        fi
+        if ! kubectl --context '{{.KUBE_CONTEXT}}' rollout status deployment/calico-kube-controllers -n kube-system --timeout=10m; then
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system get pods -l k8s-app=calico-kube-controllers -o wide || true
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system describe pods -l k8s-app=calico-kube-controllers || true
+          kubectl --context '{{.KUBE_CONTEXT}}' -n kube-system logs deployment/calico-kube-controllers --all-containers --tail=300 || true
+          exit 1
+        fi
+        kubectl --context '{{.KUBE_CONTEXT}}' wait --for=condition=Ready nodes --all --timeout=10m
+
+  openshell:deploy:
+    desc: Install Agent Sandbox and the NVIDIA OpenShell Kubernetes gateway
+    deps:
+      - kind:create
+    cmds:
+      - kubectl --context {{.KUBE_CONTEXT}} apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{.AGENT_SANDBOX_VERSION}}/sandbox.yaml
+      - |
+        agent_env_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-platform"
+        agent_env="${AGENT_PLATFORM_ENV_FILE:-$agent_env_dir/native.env}"
+        if [ -z "${AGENT_PLATFORM_ENV_FILE:-}" ] && [ ! -f "$agent_env" ]; then
+          agent_env="$agent_env_dir/openshell.env"
+        fi
+        if [ -f "$agent_env" ]; then
+          set -a
+          . "$agent_env"
+          set +a
+        fi
+        if [ -n "${GHCR_USERNAME:-}" ] && [ -n "${GHCR_TOKEN:-}" ]; then
+          printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GHCR_USERNAME" --password-stdin
+        elif [ -n "${GITHUB_PAT:-}" ]; then
+          if command -v gh >/dev/null 2>&1; then
+            gh_username=$(GH_TOKEN="$GITHUB_PAT" gh api user --jq .login)
+          else
+            gh_username="${GITHUB_USERNAME:-}"
+          fi
+          test -n "$gh_username" || {
+            echo "Could not determine the GitHub login for GITHUB_PAT." >&2
+            echo "Install gh or set GITHUB_USERNAME to the account login (not an email address)." >&2
+            exit 1
+          }
+          printf '%s' "$GITHUB_PAT" | helm registry login ghcr.io --username "$gh_username" --password-stdin
+        elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+          gh_username=$(gh api user --jq .login)
+          gh auth token | helm registry login ghcr.io --username "$gh_username" --password-stdin
+        else
+          echo "GHCR authentication is required to pull the OpenShell chart." >&2
+          echo "Authenticate with 'gh auth login' or set GHCR_USERNAME and GHCR_TOKEN." >&2
+          echo "The token must have read:packages and organization SSO authorization if required." >&2
+          exit 1
+        fi
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install openshell oci://ghcr.io/nvidia/openshell/helm-chart --version {{.OPENSHELL_VERSION}} --namespace openshell --create-namespace -f kubernetes/openshell-values.yaml --wait --timeout 15m
+      - |
+        agent_env_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-platform"
+        agent_env="${AGENT_PLATFORM_ENV_FILE:-$agent_env_dir/native.env}"
+        if [ -z "${AGENT_PLATFORM_ENV_FILE:-}" ] && [ ! -f "$agent_env" ]; then
+          agent_env="$agent_env_dir/openshell.env"
+        fi
+        if [ -f "$agent_env" ]; then
+          set -a
+          . "$agent_env"
+          set +a
+        fi
+        if [ -n "${NVIDIA_NIM_KEY:-}" ]; then
+          NVIDIA_API_KEY="$NVIDIA_NIM_KEY"
+          export NVIDIA_API_KEY
+        fi
+        test -n "${NVIDIA_API_KEY:-}" || test -n "${OPEN_ROUTER_KEY:-}" || {
+          echo "Set NVIDIA_NIM_KEY/NVIDIA_API_KEY or OPEN_ROUTER_KEY to configure an OpenShell provider." >&2
+          exit 1
+        }
+        kubectl --context '{{.KUBE_CONTEXT}}' -n openshell port-forward service/openshell 18080:8080 >/tmp/agent-platform-openshell-port-forward.log 2>&1 &
+        openshell_pf=$!
+        profile_update_file=$(mktemp --suffix=.yaml)
+        trap 'kill "$openshell_pf" 2>/dev/null || true; rm -f "$profile_update_file"' EXIT
+        sleep 2
+        openshell gateway add http://127.0.0.1:18080 --local --name kind-agent-platform2 >/dev/null 2>&1 || true
+        openshell gateway select kind-agent-platform2
+        if ! openshell workspace get '{{.OPENSHELL_WORKSPACE}}' >/dev/null 2>&1; then
+          openshell workspace create --name '{{.OPENSHELL_WORKSPACE}}'
+        fi
+        apply_provider_profile() {
+          profile_id="$1"
+          profile_file="$2"
+          if current_profile=$(openshell profile export --workspace '{{.OPENSHELL_WORKSPACE}}' "$profile_id" --output json 2>/dev/null); then
+            revision=$(printf '%s\n' "$current_profile" | jq -er '.resource_version | select(. > 0)')
+            { printf 'resource_version: %s\n' "$revision"; cat "$profile_file"; } > "$profile_update_file"
+            openshell profile update --workspace '{{.OPENSHELL_WORKSPACE}}' "$profile_id" --file "$profile_update_file"
+          else
+            openshell profile import --workspace '{{.OPENSHELL_WORKSPACE}}' --file "$profile_file"
+          fi
+        }
+        if [ -n "${NVIDIA_API_KEY:-}" ]; then
+          apply_provider_profile nvidia-nim-opencode kubernetes/openshell-nvidia-nim.yaml
+          if openshell provider get --workspace '{{.OPENSHELL_WORKSPACE}}' nvidia-nim-opencode >/dev/null 2>&1; then
+            NVIDIA_API_KEY="$NVIDIA_API_KEY" openshell provider update --workspace '{{.OPENSHELL_WORKSPACE}}' nvidia-nim-opencode --credential NVIDIA_API_KEY
+          else
+            NVIDIA_API_KEY="$NVIDIA_API_KEY" openshell provider create --workspace '{{.OPENSHELL_WORKSPACE}}' --name nvidia-nim-opencode --type nvidia-nim-opencode --credential NVIDIA_API_KEY
+          fi
+        fi
+        if [ -n "${OPEN_ROUTER_KEY:-}" ]; then
+          apply_provider_profile openrouter-opencode kubernetes/openshell-openrouter.yaml
+          if openshell provider get --workspace '{{.OPENSHELL_WORKSPACE}}' openrouter-opencode >/dev/null 2>&1; then
+            OPENROUTER_API_KEY="$OPEN_ROUTER_KEY" openshell provider update --workspace '{{.OPENSHELL_WORKSPACE}}' openrouter-opencode --credential OPENROUTER_API_KEY
+          else
+            OPENROUTER_API_KEY="$OPEN_ROUTER_KEY" openshell provider create --workspace '{{.OPENSHELL_WORKSPACE}}' --name openrouter-opencode --type openrouter-opencode --credential OPENROUTER_API_KEY
+          fi
+        fi
+
+  kind:delete:
+    desc: Delete the kind Kubernetes cluster completely
+    cmds:
+      - kind delete cluster --name {{.KIND_CLUSTER_NAME}}
+
+  clean:
+    desc: Remove the local kind cluster and all deployed resources
+    cmds:
+      - task kind:delete KIND_CLUSTER_NAME={{.KIND_CLUSTER_NAME}}
+
+  temporal:deploy:
+    desc: Deploy self-hosted Temporal and PostgreSQL to the kind Kubernetes cluster
+    deps:
+      - kind:create
+    cmds:
+      - kubectl --context {{.KUBE_CONTEXT}} create namespace temporal --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} apply -f -
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install temporal-postgresql oci://registry-1.docker.io/bitnamicharts/postgresql --namespace temporal --set auth.postgresPassword=temporal --set auth.database=temporal --set primary.persistence.enabled=false --set primary.resourcesPreset=none --set primary.resources.requests.cpu=50m --set primary.resources.requests.memory=128Mi --set primary.resources.limits.cpu=250m --set primary.resources.limits.memory=256Mi --wait --timeout 15m
+      - kubectl --context {{.KUBE_CONTEXT}} wait --for=condition=ready pod -l app.kubernetes.io/instance=temporal-postgresql --namespace temporal --timeout=10m
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install temporal temporal --repo https://go.temporal.io/helm-charts --namespace temporal --create-namespace -f temporal-values.yaml --wait --timeout 15m
+      - |
+        if kubectl --context {{.KUBE_CONTEXT}} -n temporal exec deploy/temporal-admintools -- temporal operator namespace describe --namespace default --address temporal-frontend.temporal.svc.cluster.local:7233 >/dev/null 2>&1; then
+          echo "Temporal namespace 'default' already exists"
+        else
+          kubectl --context {{.KUBE_CONTEXT}} -n temporal exec deploy/temporal-admintools -- temporal operator namespace create --namespace default --retention 72h --address temporal-frontend.temporal.svc.cluster.local:7233
+        fi
+
+  keda:deploy:
+    desc: Install KEDA for Temporal worker autoscaling
+    deps:
+      - kind:create
+    cmds:
+      - helm --kube-context {{.KUBE_CONTEXT}} repo add kedacore https://kedacore.github.io/charts || true
+      - helm --kube-context {{.KUBE_CONTEXT}} repo update
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install keda kedacore/keda --namespace keda --create-namespace --wait --timeout 10m
+
+  storage:deploy:
+    desc: Install the local-path provisioner for isolated session PVCs
+    deps:
+      - kind:create
+    cmds:
+      - kubectl --context {{.KUBE_CONTEXT}} apply -f kubernetes/local-path-storage.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n local-path-storage rollout status deployment/local-path-provisioner --timeout=5m
+
+  images:build:
+    desc: Build the API and hardened hello-world images
+    cmds:
+      - docker build -t agent-platform/api-service:dev ./api-service
+      - docker build -t agent-platform/hello-world:dev ./hello-world
+      - docker build -t agent-platform/hello-world-a:dev ./hello-world-a
+
+  images:load:
+    desc: Load local images into kind
+    deps:
+      - kind:create
+    cmds:
+      - kind load docker-image agent-platform/api-service:dev --name {{.KIND_CLUSTER_NAME}}
+      - kind load docker-image agent-platform/hello-world:dev --name {{.KIND_CLUSTER_NAME}}
+      - kind load docker-image agent-platform/hello-world-a:dev --name {{.KIND_CLUSTER_NAME}}
+
+  app:deploy:
+    desc: Deploy the API, Temporal worker, and hello-world chart
+    deps:
+      - kind:create
+    cmds:
+      - task images:build
+      - task images:load
+      - task temporal:deploy
+      - task keda:deploy
+      - task storage:deploy
+      - task openshell:deploy
+      - kubectl --context {{.KUBE_CONTEXT}} create namespace {{.PLATFORM_NAMESPACE}} --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} apply -f -
+      - kubectl --context {{.KUBE_CONTEXT}} label namespace {{.PLATFORM_NAMESPACE}} pod-security.kubernetes.io/enforce=restricted --overwrite
+      - kubectl --context {{.KUBE_CONTEXT}} create namespace hello-world --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} apply -f -
+      - kubectl --context {{.KUBE_CONTEXT}} label namespace hello-world pod-security.kubernetes.io/enforce=restricted --overwrite
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install hello-world ./hello-world/helm/hello-world --namespace hello-world --create-namespace --wait --timeout 10m
+      - helm --kube-context {{.KUBE_CONTEXT}} upgrade --install agent-platform2 ./api-service/helm/agent-platform --namespace {{.PLATFORM_NAMESPACE}} --create-namespace --wait --timeout 10m
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.PLATFORM_NAMESPACE}} rollout restart deployment/agent-platform-api deployment/agent-platform-worker
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.PLATFORM_NAMESPACE}} rollout status deployment/agent-platform-api --timeout=5m
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.PLATFORM_NAMESPACE}} rollout status deployment/agent-platform-worker --timeout=5m
+      - kubectl --context {{.KUBE_CONTEXT}} apply -f kubernetes/keda-worker-scaledobject.yaml
+
+  app:smoke:
+    desc: Call the API and verify the Temporal workflow result
+    cmds:
+      - |
+        set -eu
+        api_port="${APP_SMOKE_PORT:-18081}"
+        while ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "(:|])${api_port}$"; do
+          api_port=$((api_port + 1))
+        done
+        echo "Using local API port ${api_port}"
+        start_port_forward() {
+          kubectl --context {{.KUBE_CONTEXT}} port-forward deployment/agent-platform-api "${api_port}:8080" -n {{.PLATFORM_NAMESPACE}} >>/tmp/agent-platform2-port-forward.log 2>&1 &
+          port_forward_pid=$!
+          sleep 1
+        }
+        : >/tmp/agent-platform2-port-forward.log
+        start_port_forward
+        trap 'kill "$port_forward_pid" 2>/dev/null || true' EXIT
+        api_url="http://127.0.0.1:${api_port}"
+        ready=false
+        for attempt in $(seq 1 15); do
+          if curl --fail --silent --show-error --max-time 2 "${api_url}/docs" >/dev/null 2>&1; then
+            ready=true
+            break
+          fi
+          sleep 1
+        done
+        if [ "$ready" != true ]; then
+          cat /tmp/agent-platform2-port-forward.log >&2
+          exit 1
+        fi
+        get_status() {
+          status=""
+          for retry in $(seq 1 20); do
+            status=$(curl --silent --show-error --max-time 5 "${api_url}/workflows/$1" || true)
+            if [ -n "$status" ]; then
+              printf '%s' "$status"
+              return 0
+            fi
+            if [ "$retry" -eq 3 ]; then
+              kill "$port_forward_pid" 2>/dev/null || true
+              wait "$port_forward_pid" 2>/dev/null || true
+              start_port_forward
+            fi
+            sleep 1
+          done
+          return 1
+        }
+        submit_workflow() {
+          endpoint="$1"
+          label="$2"
+          SUBMISSION_RESPONSE=""
+          SUBMISSION_ID=""
+          for submit_attempt in $(seq 1 60); do
+            SUBMISSION_RESPONSE=$(curl --silent --show-error --max-time 10 -X POST "${api_url}/${endpoint}" || true)
+            SUBMISSION_ID=$(printf '%s' "$SUBMISSION_RESPONSE" | sed -n 's/.*"workflow_id":"\([^"]*\)".*/\1/p')
+            if [ -n "$SUBMISSION_ID" ]; then
+              printf '%s submission: %s\n' "$label" "$SUBMISSION_RESPONSE"
+              return 0
+            fi
+            echo "$label submission is not ready (attempt ${submit_attempt}/60); retrying..." >&2
+            sleep 2
+          done
+          echo "$label submission did not return a workflow_id" >&2
+          cat /tmp/agent-platform2-port-forward.log >&2
+          return 1
+        }
+        submit_workflow start hello
+        response="$SUBMISSION_RESPONSE"
+        echo "hello submission: $response"
+        workflow_id="$SUBMISSION_ID"
+        test -n "$workflow_id" || { echo "hello submission did not return workflow_id" >&2; exit 1; }
+        echo "hello workflow: $workflow_id"
+        i=0
+        while [ "$i" -lt 90 ]; do
+          status=$(get_status "$workflow_id" || true)
+          test -n "$status" || { echo "empty hello workflow status after retries" >&2; cat /tmp/agent-platform2-port-forward.log >&2; exit 1; }
+          case "$status" in
+            *'"status":"completed"'*'"result":"hello world"'*) echo "$status"; break ;;
+            *'"status":"failed"'*) echo "$status" >&2; exit 1 ;;
+            *'"status":"ko"'*|*'"detail"'*) echo "$status" >&2; exit 1 ;;
+          esac
+          i=$((i + 1))
+          sleep 1
+        done
+        test "$i" -lt 90 || { echo "workflow did not complete: $status" >&2; exit 1; }
+
+        submit_workflow startc conversation
+        conversation="$SUBMISSION_RESPONSE"
+        echo "conversation submission: $conversation"
+        conversation_id="$SUBMISSION_ID"
+        test -n "$conversation_id" || { echo "conversation submission did not return workflow_id" >&2; exit 1; }
+        echo "conversation workflow: $conversation_id"
+        i=0
+        while [ "$i" -lt 720 ]; do
+          status=$(get_status "$conversation_id" || true)
+          test -n "$status" || { echo "empty conversation workflow status after retries" >&2; cat /tmp/agent-platform2-port-forward.log >&2; exit 1; }
+          case "$status" in
+            *'"status":"completed"'*'"bye_reply"'*) echo "$status"; exit 0 ;;
+            *'"status":"failed"'*) echo "$status" >&2; exit 1 ;;
+            *'"status":"ko"'*|*'"detail"'*) echo "$status" >&2; exit 1 ;;
+          esac
+          i=$((i + 1))
+          sleep 1
+        done
+        echo "conversation did not complete after 720 seconds: ${status:-<no status>}" >&2
+        exit 1
+
+  providers:check:
+    desc: Check configured AI provider endpoints using the external credentials file
+    cmds:
+      - bash scripts/check-providers.sh
+
+  diagnose:
+    desc: Capture a credential-safe OpenShell, Kubernetes, worker, and workflow diagnosis
+    cmds:
+      - bash scripts/diagnose-startc.sh {{.CLI_ARGS}}
+
+  diagnose:conversation:
+    desc: Diagnose one active conversation workflow and save evidence under diagnostics/
+    vars:
+      WORKFLOW_ID: '{{default "" .WORKFLOW_ID}}'
+    cmds:
+      - test -n '{{.WORKFLOW_ID}}'
+      - bash scripts/diagnose-startc.sh '{{.WORKFLOW_ID}}'
+
+  diagnose:sandbox:
+    desc: Create if needed, then test OpenCode and provider execution inside an OpenShell sandbox
+    vars:
+      SANDBOX: '{{default "" .SANDBOX}}'
+    cmds:
+      - bash scripts/diagnose-sandbox.sh '{{.SANDBOX}}'
+
+  expose:
+    desc: Expose Temporal UI on 8081 and the FastAPI Swagger UI on 8082
+    deps:
+      - kind:create
+    cmds:
+      - |
+        set -eu
+        kubectl --context {{.KUBE_CONTEXT}} -n temporal port-forward service/temporal-web 8081:8080 >/tmp/agent-platform-temporal-ui-port-forward.log 2>&1 &
+        temporal_pid=$!
+        kubectl --context {{.KUBE_CONTEXT}} -n {{.PLATFORM_NAMESPACE}} port-forward service/agent-platform-api 8082:8080 >/tmp/agent-platform2-api-port-forward.log 2>&1 &
+        api_pid=$!
+        sleep 2
+        echo "Temporal UI:  http://localhost:8081"
+        echo "Service UI:   http://localhost:8082/docs"
+        wait
+
+  deploy:
+    desc: Create or reuse the cluster, deploy everything, and run the smoke test
+    cmds:
+      - task app:deploy KIND_CLUSTER_NAME={{.KIND_CLUSTER_NAME}} KUBE_CONTEXT={{.KUBE_CONTEXT}}
+      - task app:smoke KIND_CLUSTER_NAME={{.KIND_CLUSTER_NAME}} KUBE_CONTEXT={{.KUBE_CONTEXT}}

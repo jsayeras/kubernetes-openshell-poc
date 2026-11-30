@@ -1,0 +1,25 @@
+id: nvidia-nim-opencode
+display_name: NVIDIA NIM
+description: NVIDIA NIM access for the OpenCode agent
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: NVIDIA API key
+    env_vars: [NVIDIA_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: integrate.api.nvidia.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+discovery:
+  credentials: [api_key]
+binaries:
+  - /usr/local/bin/opencode
+  - /usr/local/lib/node_modules/@opencode/cli/bin/opencode.exe
+  - /usr/local/bin/node
+  - /usr/bin/node

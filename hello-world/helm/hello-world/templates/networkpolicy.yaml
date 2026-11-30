@@ -1,0 +1,11 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hello-world-default-deny
+  labels:
+    app.kubernetes.io/name: {{ include "hello-world.name" . }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress

@@ -1,0 +1,24 @@
+server:
+  disableTls: true
+  telemetryEnabled: false
+  auth:
+    allowUnauthenticatedUsers: true
+  sandboxNamespace: openshell
+  drivers:
+    kubernetes:
+      workspaceMode: managed
+  workspaceDefaultStorageSize: 256Mi
+  workspaceStorageClass: local-path
+  sandboxImagePullSecrets: []
+gatewayConfig:
+  openshell:
+    version: 2
+  "openshell.gateway":
+    policy_validation_failure_mode: fail_closed
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

@@ -1,0 +1,27 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: agent-platform-worker
+  namespace: agent-platform2
+spec:
+  scaleTargetRef:
+    name: agent-platform-worker
+  pollingInterval: 5
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 60
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: temporal-frontend.temporal.svc.cluster.local:7233
+        namespace: default
+        taskQueue: agent-platform2
+        queueTypes: workflow,activity
+        targetQueueSize: "2"
+        activationTargetQueueSize: "0"
+        includeRunningWorkflowCount: "true"

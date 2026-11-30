@@ -1,0 +1,24 @@
+# Environment and local configuration
+.env
+.env.*
+!.env.example
+
+# Credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local tooling and editor files
+.venv/
+venv/
+.idea/
+.vscode/
+*.swp

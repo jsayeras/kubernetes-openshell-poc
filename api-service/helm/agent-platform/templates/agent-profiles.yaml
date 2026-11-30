@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-profiles
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+data:
+  profiles.yaml: |
+    {{- toYaml .Values.profiles | nindent 4 }}
+  ai-providers.yaml: |
+    {{- toYaml .Values.aiProviders | nindent 4 }}

@@ -1,0 +1,42 @@
+server:
+  config:
+    namespaces:
+      create: true
+      useExternalFrontend: false
+      useHelmHooks: true
+      namespace:
+        - name: default
+          retention: 3d
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 512
+      datastores:
+        default:
+          sql:
+            pluginName: postgres12_pgx
+            driverName: postgres12_pgx
+            databaseName: temporal
+            connectAddr: temporal-postgresql:5432
+            connectProtocol: tcp
+            user: postgres
+            password: temporal
+            createDatabase: true
+            manageSchema: true
+            maxConns: 5
+            maxIdleConns: 2
+            maxConnLifetime: 1h
+        visibility:
+          sql:
+            pluginName: postgres12_pgx
+            driverName: postgres12_pgx
+            databaseName: temporal_visibility
+            connectAddr: temporal-postgresql:5432
+            connectProtocol: tcp
+            user: postgres
+            password: temporal
+            createDatabase: true
+            manageSchema: true
+            maxConns: 5
+            maxIdleConns: 2
+            maxConnLifetime: 1h

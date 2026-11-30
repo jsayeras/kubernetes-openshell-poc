@@ -1,0 +1,38 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hello-world-job-manager
+  labels:
+    app.kubernetes.io/name: {{ include "hello-world.name" . }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs/status"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["hello-world-job-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hello-world-job-manager
+  labels:
+    app.kubernetes.io/name: {{ include "hello-world.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.worker.serviceAccountName }}
+    namespace: {{ .Values.worker.namespace }}
+roleRef:
+  kind: Role
+  name: hello-world-job-manager
+  apiGroup: rbac.authorization.k8s.io

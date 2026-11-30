@@ -1,0 +1,95 @@
+image:
+  repository: agent-platform/api-service
+  tag: dev
+  pullPolicy: Never
+temporal:
+  address: temporal-frontend.temporal.svc.cluster.local:7233
+  namespace: default
+  taskQueue: agent-platform2
+  workflowTimeoutSeconds: "60"
+service:
+  port: 8080
+aiProviders:
+  openrouter-opencode:
+    model: openrouter/nvidia/nemotron-3.5-lightning:free
+    baseURL: https://openrouter.ai/api/v1
+    secretPath: secret/data/openrouter
+    secretKey: OPENROUTER_API_KEY
+    secretEnv: OPENROUTER_API_KEY
+    egressFQDNs: [openrouter.ai, "*.openrouter.ai"]
+    config:
+      provider: openrouter-opencode
+      baseURL: https://openrouter.ai/api/v1
+      model: openrouter/nvidia/nemotron-3.5-lightning:free
+      secretEnv: OPENROUTER_API_KEY
+  nvidia-nim-opencode:
+    model: nvidia/nemotron-3.5-bolt-e4b
+    baseURL: https://integrate.api.nvidia.com/v1
+    secretPath: secret/data/nvidia-nim
+    secretKey: NVIDIA_API_KEY
+    secretEnv: NVIDIA_API_KEY
+    egressFQDNs: [integrate.api.nvidia.com]
+    config:
+      provider: nvidia-nim-opencode
+      baseURL: https://integrate.api.nvidia.com/v1
+      model: nvidia/nemotron-3.5-bolt-e4b
+      secretEnv: NVIDIA_API_KEY
+profiles:
+  hello-world:
+    name: hello-world
+    image: agent-platform/hello-world:dev
+    imagePullPolicy: Never
+    runtimeClassName: ""
+    serviceAccountName: hello-world
+    model: ""
+    vaultRole: ""
+    vaultSecretPath: ""
+    egressFQDNs: []
+    resources:
+      cpuRequest: 100m
+      memoryRequest: 128Mi
+      ephemeralStorageRequest: 32Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+      ephemeralStorageLimit: 256Mi
+    config:
+      message: hello world
+  hello-world-a:
+    name: hello-world-a
+    image: agent-platform/hello-world-a:dev
+    imagePullPolicy: Never
+    runtimeClassName: ""
+    serviceAccountName: hello-world-a
+    aiProvider: nvidia-nim-opencode
+    vaultRole: ""
+    resources:
+      cpuRequest: 100m
+      memoryRequest: 128Mi
+      ephemeralStorageRequest: 32Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+      ephemeralStorageLimit: 256Mi
+    config: {}
+  hello-world-c:
+    name: hello-world-c
+    image: agent-platform/hello-world-a:dev
+    imagePullPolicy: Never
+    runtimeClassName: ""
+    serviceAccountName: hello-world-a
+    aiProvider: nvidia-nim-opencode
+    vaultRole: ""
+    resources:
+      cpuRequest: 100m
+      memoryRequest: 128Mi
+      ephemeralStorageRequest: 32Mi
+      cpuLimit: 500m
+      memoryLimit: 512Mi
+      ephemeralStorageLimit: 256Mi
+    config: {}
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

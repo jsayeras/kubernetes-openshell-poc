@@ -1,0 +1,27 @@
+image:
+  repository: agent-platform/hello-world-a
+  tag: dev
+  pullPolicy: Never
+profile: hello-world-a
+runtimeClassName: ""
+model: nvidia/nemotron-3.5-bolt-e4b
+vault:
+  role: ""
+  secretPath: ""
+egressFQDNs:
+  - integrate.api.nvidia.com
+serviceAccount:
+  name: hello-world-a
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+    ephemeral-storage: 32Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+    ephemeral-storage: 256Mi
+worker:
+  serviceAccountName: agent-platform-worker
+  namespace: agent-platform
+secretName: nvidia-nim-key

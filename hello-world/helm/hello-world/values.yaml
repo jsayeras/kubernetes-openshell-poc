@@ -1,0 +1,22 @@
+image:
+  repository: agent-platform/hello-world
+  tag: dev
+  pullPolicy: Never
+runtimeClassName: ""
+serviceAccount:
+  create: true
+  name: hello-world
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+    ephemeral-storage: 1Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+    ephemeral-storage: 10Mi
+job:
+  enabled: false
+worker:
+  serviceAccountName: agent-platform-worker
+  namespace: agent-platform

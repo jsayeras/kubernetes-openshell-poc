@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello-world-a-job-config
+data:
+  profile: {{ .Values.profile | quote }}
+  image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+  imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+  runtimeClassName: {{ .Values.runtimeClassName | quote }}
+  serviceAccountName: {{ .Values.serviceAccount.name | quote }}
+  model: {{ .Values.model | quote }}
+  vaultRole: {{ .Values.vault.role | quote }}
+  vaultSecretPath: {{ .Values.vault.secretPath | quote }}
+  egressFQDNs: {{ join "," .Values.egressFQDNs | quote }}
+  cpuRequest: {{ .Values.resources.requests.cpu | quote }}
+  memoryRequest: {{ .Values.resources.requests.memory | quote }}
+  ephemeralStorageRequest: {{ index .Values.resources.requests "ephemeral-storage" | quote }}
+  cpuLimit: {{ .Values.resources.limits.cpu | quote }}
+  memoryLimit: {{ .Values.resources.limits.memory | quote }}
+  ephemeralStorageLimit: {{ index .Values.resources.limits "ephemeral-storage" | quote }}

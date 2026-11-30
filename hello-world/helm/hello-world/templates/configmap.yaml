@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello-world-job-config
+  labels:
+    app.kubernetes.io/name: {{ include "hello-world.name" . }}
+data:
+  image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+  imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+  runtimeClassName: {{ .Values.runtimeClassName | quote }}
+  serviceAccountName: {{ .Values.serviceAccount.name | quote }}
+  cpuRequest: {{ .Values.resources.requests.cpu | quote }}
+  memoryRequest: {{ .Values.resources.requests.memory | quote }}
+  cpuLimit: {{ .Values.resources.limits.cpu | quote }}
+  memoryLimit: {{ .Values.resources.limits.memory | quote }}
+  ephemeralStorageRequest: {{ index .Values.resources.requests "ephemeral-storage" | quote }}
+  ephemeralStorageLimit: {{ index .Values.resources.limits "ephemeral-storage" | quote }}
